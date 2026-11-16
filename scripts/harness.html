@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>lesson-copilot harness（宿主模拟器）</title>
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; display: flex; height: 100vh; }
+  #frameWrap { flex: 1; min-width: 0; }
+  iframe { width: 100%; height: 100%; border: 1px solid #ccc; }
+  #side { width: 380px; border-left: 2px solid #888; padding: 10px; overflow: auto; }
+  #side h2 { font-size: 13px; margin: 6px 0; }
+  .log { white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 6px; margin: 4px 0; border-radius: 6px; max-height: 180px; overflow: auto; }
+  button { margin: 2px 4px 2px 0; }
+</style>
+</head>
+<body>
+  <div id="frameWrap"><iframe id="panel" src="/panel.html"></iframe></div>
+  <div id="side">
+    <h2>宿主模拟器（fake ZCode host）</h2>
+    <div id="status">等待面板握手…</div>
+    <h2>面板工具（host → panel tools/list）</h2>
+    <div id="panelTools" class="log">-</div>
+    <h2>收到的 ui/message（动作/提问）</h2>
+    <div id="uiMsgs"></div>
+    <h2>触发面板工具</h2>
+    <button id="callShow">调 show_in_viewer（打开含 mermaid 的讲并高亮）</button>
+    <button id="callGetView">调 get_view</button>
+    <div id="toolRes" class="log">-</div>
+    <h2>relay 日志</h2>
+    <div id="relay" class="log">-</div>
+  </div>
+<script>
+const frame = document.getElementById("panel");
+const captured = [];
+let msgSeq = 0;
+
+function reply(req, result, error) {
+  const m = { jsonrpc: "2.0", id: req.id };
+  if (error) m.error = error; else m.result = result;
+  frame.contentWindow.postMessage(m, "*");
+}
+async function relayToServer(method, params) {
+  const r = await fetch("/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ method, params }) });
+  const j = await r.json();
+  return j;
+}
+window.addEventListener("message", async (ev) => {
+  const msg = ev.data;
+  if (!msg || msg.jsonrpc !== "2.0") return;
+  if (msg.id != null && msg.method) {
+    // request from panel
+    try {
+      if (msg.method === "ui/initialize") {
+        document.getElementById("status").textContent = "✅ ui/initialize 握手完成";
+        reply(msg, {
+          protocolVersion: "2026-01-26",
+          hostInfo: { name: "harness", version: "0.0.0" },
+          hostCapabilities: { message: {}, sampling: {}, updateModelContext: {}, openLink: {} },
+          hostContext: { theme: "light", locale: "zh-CN" },
+        });
+      } else if (msg.method === "tools/call" || msg.method === "resources/read" || msg.method === "resources/list" || msg.method === "resources/templates/list" || msg.method === "tools/list") {
+        const j = await relayToServer(msg.method, msg.params);
+        reply(msg, j.result, j.error);
+      } else if (msg.method === "ui/message") {
+        const text = (msg.params.content || []).map((c) => c.text || "").join("");
+        captured.push(text);
+        const box = document.createElement("div");
+        box.className = "log";
+        box.textContent = `#${++msgSeq} ` + text.slice(0, 900);
+        document.getElementById("uiMsgs").append(box);
+        reply(msg, {});
+      } else if (msg.method === "sampling/createMessage") {
+        const q = msg.params.messages.map((m) => (m.content && m.content.text) || "").join(" ");
+        reply(msg, {
+          role: "assistant",
+          content: [{ type: "text", text: "（harness 模拟快答）收到提问：" + q.slice(0, 120) + "…\n\n- 要点一\n- 要点二" }],
+          model: "harness-fake", stopReason: "endTurn",
+        });
+      } else if (msg.method === "ui/open-link") {
+        reply(msg, {});
+      } else {
+        reply(msg, {}, { code: -32601, message: "harness: no handler " + msg.method });
+      }
+    } catch (e) {
+      reply(msg, undefined, { code: -32603, message: String(e) });
+    }
+  } else if (msg.method) {
+    // notification from panel
+    if (msg.method === "ui/notifications/initialized") {
+      // host normally asks the panel for its tools
+      const id = "host-" + Date.now();
+      const pendingRes = waitForResponse(id);
+      frame.contentWindow.postMessage({ jsonrpc: "2.0", id, method: "tools/list" }, "*");
+      const res = await pendingRes;
+      const names = (res.result?.tools || []).map((t) => t.name).join(", ");
+      document.getElementById("panelTools").textContent = names || "(空)";
+    }
+  }
+});
+function waitForResponse(id) {
+  return new Promise((resolve) => {
+    const h = (ev) => {
+      const m = ev.data;
+      if (m && m.id === id) { window.removeEventListener("message", h); resolve(m); }
+    };
+    window.addEventListener("message", h);
+  });
+}
+function callPanelTool(name, args) {
+  const id = "host-" + Date.now();
+  const p = waitForResponse(id);
+  frame.contentWindow.postMessage({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, "*");
+  p.then((r) => { document.getElementById("toolRes").textContent = JSON.stringify(r.result || r.error).slice(0, 500); });
+}
+document.getElementById("callShow").addEventListener("click", () => {
+  callPanelTool("show_in_viewer", {
+    targets: [{ path: "maas/总览-MaaS平台架构全景.md", quote: "MaaS" }],
+    note: "harness：试试高亮",
+  });
+});
+document.getElementById("callGetView").addEventListener("click", () => callPanelTool("get_view", {}));
+window.addEventListener("message", (ev) => {
+  if (ev.data && ev.data.method === "tools/call" && ev.data.id && String(ev.data.id).startsWith("host-")) { /* tracked above */ }
+});
+setInterval(async () => {
+  const j = await fetch("/captured.json").then((r) => r.json());
+  document.getElementById("relay").textContent = (j.logs || []).slice(-12).join("\n") || "-";
+}, 1500);
+</script>
+</body>
+</html>

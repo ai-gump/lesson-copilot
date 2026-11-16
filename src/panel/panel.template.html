@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Lesson Copilot</title>
+    <style>
+/*__CSS__*/
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div id="wsRoot" title="">…</div>
+        <input id="filterInput" type="search" placeholder="过滤文件路径…" spellcheck="false" />
+        <nav id="tree"></nav>
+      </aside>
+      <main id="main">
+        <header id="docHeader">
+          <button id="sidebarToggle" title="收起/展开文件树">☰</button>
+          <div id="docPath">打开左侧文件开始共读</div>
+          <div id="docMeta"></div>
+          <button id="refreshBtn" title="重新加载当前文件">⟳</button>
+        </header>
+        <div id="docView"></div>
+      </main>
+    </div>
+
+    <div id="popup" role="toolbar" aria-label="共读优化">
+      <div id="popupSelCtx"></div>
+      <div id="actionGrid"></div>
+      <div id="askRow">
+        <input id="askInput" type="text" placeholder="自定义问题…" spellcheck="false" />
+        <button id="askAgentBtn" title="发送进当前会话，Agent 结合仓库上下文回答并可直接改文件">问 Agent ↗</button>
+        <button id="askQuickBtn" title="面板内快答（LLM 采样，不进会话）">⚡快答</button>
+      </div>
+    </div>
+
+    <div id="askPanel">
+      <div id="askHead">
+        <div id="askQ"></div>
+        <button id="askClose" title="关闭">✕</button>
+      </div>
+      <div id="askA" class="md-body"></div>
+    </div>
+
+    <div id="toast"></div>
+    <div id="status"></div>
+
+    <script>
+/*__JS__*/
+    </script>
+  </body>
+</html>
