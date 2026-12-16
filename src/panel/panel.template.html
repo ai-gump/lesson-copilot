@@ -11,11 +11,23 @@
   <body>
     <div id="app">
       <aside id="sidebar">
-        <div id="wsRoot" title="">…</div>
-        <input id="filterInput" type="search" placeholder="过滤文件路径…" spellcheck="false" />
-        <nav id="tree"></nav>
+        <div class="side-tabs" role="tablist" aria-label="侧栏视图">
+          <button id="filesTab" class="side-tab active" role="tab" aria-selected="true" aria-controls="filesPanel">文件</button>
+          <button id="tocTab" class="side-tab" role="tab" aria-selected="false" aria-controls="tocPanel">目录<span id="tocCount"></span></button>
+        </div>
+        <div id="filesPanel" class="side-panel" role="tabpanel">
+          <div id="wsRoot" title="">…</div>
+          <input id="filterInput" type="search" placeholder="过滤文件路径…" spellcheck="false" />
+          <nav id="tree"></nav>
+        </div>
+        <div id="tocPanel" class="side-panel" role="tabpanel" hidden>
+          <nav id="tocList"></nav>
+        </div>
       </aside>
+      <div id="splitter" role="separator" aria-orientation="vertical" aria-label="调整文件树宽度"
+           title="拖动调整文件树宽度，双击恢复默认" tabindex="0"></div>
       <main id="main">
+        <div id="docTabs" role="tablist" aria-label="打开的文件"></div>
         <header id="docHeader">
           <button id="sidebarToggle" title="收起/展开文件树">☰</button>
           <div id="docPath">打开左侧文件开始共读</div>
@@ -23,6 +35,7 @@
           <button id="refreshBtn" title="重新加载当前文件">⟳</button>
         </header>
         <div id="docView"></div>
+        <div id="tabMenu" hidden></div>
       </main>
     </div>
 
@@ -46,6 +59,23 @@
 
     <div id="toast"></div>
     <div id="status"></div>
+
+    <div id="lightbox" hidden>
+      <div class="lb-backdrop"></div>
+      <div class="lb-window">
+        <div class="lb-bar">
+          <span id="lbTitle"></span>
+          <button id="lbClose" title="关闭" aria-label="关闭">✕</button>
+        </div>
+        <div id="lbStage"><div id="lbMedia"></div></div>
+        <div class="lb-controls">
+          <button id="lbOut" title="缩小" aria-label="缩小">−</button>
+          <span id="lbZoom">100%</span>
+          <button id="lbIn" title="放大" aria-label="放大">+</button>
+          <button id="lbFit" title="适应窗口">适应</button>
+        </div>
+      </div>
+    </div>
 
     <script>
 /*__JS__*/

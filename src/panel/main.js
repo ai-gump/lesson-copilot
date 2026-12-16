@@ -16,8 +16,14 @@ async function readAssetText(name) {
   if (!c || typeof c.text !== "string") throw new Error("asset unavailable: " + name);
   return c.text;
 }
+// esbuild globalName puts the real API under .default; a plain UMD/global build
+// exposes it on the namespace object itself. Normalize once so the cached branch
+// and the freshly injected bundle return the same API.
+function mermaidApi(ns) {
+  return ns && ns.default && typeof ns.default.initialize === "function" ? ns.default : ns;
+}
 function ensureMermaid() {
-  if (window.mermaid) return Promise.resolve(window.mermaid);
+  if (window.mermaid) return Promise.resolve(mermaidApi(window.mermaid));
   if (!mermaidLoader) {
     mermaidLoader = (async () => {
       const manifest = JSON.parse(await readAssetText("assets.json"));
@@ -27,8 +33,7 @@ function ensureMermaid() {
       document.head.append(s); // 同步执行，append 返回即完成
       const ns = window.mermaid;
       if (!ns) throw new Error("mermaid global missing after load");
-      // esbuild globalName 命名空间：真实 API 在 .default；直连 UMD 时在对象本身
-      const api = ns.default && typeof ns.default.initialize === "function" ? ns.default : ns;
+      const api = mermaidApi(ns);
       if (typeof api.initialize !== "function") throw new Error("mermaid API not found on global");
       return api;
     })().catch((e) => { mermaidLoader = null; throw e; });
@@ -50,7 +55,12 @@ const state = {
   lastSelection: null, // {text, heading}
   objectUrls: [], // blobs created for images of current render
   mermaidId: 0,
+  mermaidChain: Promise.resolve(),
+  renderSeq: 0,
   theme: "light",
+  tocActive: -1,
+  tabs: [], // [{ path, scrollTop }]
+  lightbox: null, // { zoom, baseWidth }
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -410,12 +420,36 @@ function isTextExt(ext) {
 
 // ---------------------------------------------------------------- open doc ----
 
+function findTab(path) {
+  return state.tabs.find((t) => t.path === path);
+}
+
+function tabLabel(path) {
+  const base = path.includes("/") ? path.slice(path.lastIndexOf("/") + 1) : path;
+  const sameName = state.tabs.filter((t) => (t.path.includes("/") ? t.path.slice(t.path.lastIndexOf("/") + 1) : t.path) === base).length;
+  return sameName > 1 ? path : base;
+}
+
 async function openDoc(relPath, opts = {}) {
+  const prev = state.doc ? findTab(state.doc.path) : null;
+  if (prev) prev.scrollTop = $("#docView").scrollTop;
+  let tab = findTab(relPath);
+  const added = !tab;
+  if (!tab) {
+    tab = { path: relPath, scrollTop: 0 };
+    state.tabs.push(tab);
+    renderTabs();
+  }
+
   let res;
   try {
     res = await callTool("fs_read", { path: relPath });
   } catch (e) {
     toast("打开失败：" + e.message);
+    if (added) {
+      state.tabs = state.tabs.filter((t) => t !== tab);
+      renderTabs();
+    }
     return;
   }
   const ext = (relPath.match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || "";
@@ -434,19 +468,133 @@ async function openDoc(relPath, opts = {}) {
   markActiveTreeRow(relPath);
   hidePopup();
   hideAsk();
+  renderTabs();
 
   if (kind === "md") renderDoc(state.doc.text);
   else if (kind === "image") await renderImageDoc(relPath, res.mime);
   else if (kind === "text") renderTextDoc(state.doc.text);
   else renderBinaryDoc(relPath, res);
+  if (kind !== "md") resetToc();
 
-  if (!opts.silent) $("#docView").scrollTop = 0;
+  $("#docView").scrollTop = tab.scrollTop;
 }
 
 function markActiveTreeRow(path) {
   document.querySelectorAll(".tree-row.active").forEach((n) => n.classList.remove("active"));
+  if (!path) return;
   const row = document.querySelector(`.tree-row[data-path="${CSS.escape(path)}"]`);
   if (row) row.classList.add("active");
+}
+
+// ------------------------------------------------------------ doc tabs -------
+
+function renderTabs() {
+  const bar = $("#docTabs");
+  bar.innerHTML = "";
+  state.tabs.forEach((t) => {
+    const active = !!state.doc && state.doc.path === t.path;
+    const tab = el("div", "doc-tab" + (active ? " active" : ""));
+    tab.dataset.path = t.path;
+    tab.title = t.path;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    tab.append(el("span", "doc-tab-name", tabLabel(t.path)));
+    const close = el("button", "doc-tab-close", "✕");
+    close.type = "button";
+    close.title = "关闭";
+    close.setAttribute("aria-label", "关闭 " + tabLabel(t.path));
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeTabs([t.path]);
+    });
+    tab.append(close);
+    tab.addEventListener("click", () => {
+      if (!state.doc || state.doc.path !== t.path) openDoc(t.path);
+    });
+    tab.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      if (!state.doc || state.doc.path !== t.path) openDoc(t.path);
+    });
+    tab.addEventListener("contextmenu", (e) => openTabMenu(e, t.path));
+    bar.append(tab);
+  });
+}
+
+function clearDoc() {
+  revokeObjectUrls();
+  closeLightbox();
+  state.doc = null;
+  state.lastSelection = null;
+  clearHighlights();
+  hidePopup();
+  hideAsk();
+  hideTabMenu();
+  $("#docView").innerHTML = "";
+  $("#docPath").textContent = "打开左侧文件开始共读";
+  $("#docMeta").textContent = "";
+  markActiveTreeRow(null);
+  resetToc();
+  localStorage.removeItem("lesson-copilot:last");
+  renderTabs();
+}
+
+async function closeTabs(paths) {
+  const set = new Set(paths);
+  if (!set.size) return;
+  const activePath = state.doc ? state.doc.path : null;
+  const activeTab = activePath ? findTab(activePath) : null;
+  if (activeTab) activeTab.scrollTop = $("#docView").scrollTop;
+  const activeIdx = state.tabs.findIndex((t) => t.path === activePath);
+  const closingActive = !!activePath && set.has(activePath);
+  state.tabs = state.tabs.filter((t) => !set.has(t.path));
+  hideTabMenu();
+  if (!closingActive) {
+    renderTabs();
+    return;
+  }
+  const next = state.tabs[Math.min(Math.max(activeIdx, 0), state.tabs.length - 1)];
+  state.doc = null;
+  if (!next) {
+    clearDoc();
+    return;
+  }
+  await openDoc(next.path);
+  if (!state.doc) clearDoc();
+}
+
+function hideTabMenu() {
+  $("#tabMenu").hidden = true;
+}
+
+function openTabMenu(ev, path) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const menu = $("#tabMenu");
+  const idx = state.tabs.findIndex((t) => t.path === path);
+  menu.innerHTML = "";
+  const addItem = (label, disabled, run) => {
+    const b = el("button", "tab-menu-item", label);
+    b.type = "button";
+    b.disabled = disabled;
+    b.addEventListener("click", () => { hideTabMenu(); run(); });
+    menu.append(b);
+  };
+  addItem("全部关闭", !state.tabs.length, () => closeTabs(state.tabs.map((t) => t.path)));
+  addItem("关闭其他", state.tabs.length <= 1,
+    () => closeTabs(state.tabs.filter((t) => t.path !== path).map((t) => t.path)));
+  addItem("关闭右侧", idx < 0 || idx >= state.tabs.length - 1,
+    () => closeTabs(state.tabs.slice(idx + 1).map((t) => t.path)));
+  addItem("关闭左侧", idx <= 0,
+    () => closeTabs(state.tabs.slice(0, Math.max(idx, 0)).map((t) => t.path)));
+
+  menu.hidden = false;
+  const main = $("#main").getBoundingClientRect();
+  const left = Math.max(6, Math.min(ev.clientX - main.left, main.width - menu.offsetWidth - 6));
+  const top = Math.max(6, Math.min(ev.clientY - main.top, main.height - menu.offsetHeight - 6));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
 }
 
 function renderTextDoc(text) {
@@ -489,6 +637,8 @@ function renderBinaryDoc(relPath, res) {
 // ------------------------------------------------------------ md rendering ----
 
 function renderDoc(text, opts = {}) {
+  state.renderSeq += 1;
+  closeLightbox();
   const view = $("#docView");
   const keepScroll = opts.keepScroll ? view.scrollTop : 0;
   revokeObjectUrls();
@@ -502,6 +652,7 @@ function renderDoc(text, opts = {}) {
   view.append(article);
 
   collectHeadings(article);
+  renderToc();
   wrapTables(article);
   interceptLinks(article);
   processMermaid(article);
@@ -514,6 +665,115 @@ function collectHeadings(article) {
   state.headings = [...article.querySelectorAll("h1,h2,h3,h4,h5,h6")].map((h) => ({
     level: +h.tagName[1], text: h.textContent.trim(), el: h,
   }));
+}
+
+// ---------------------------------------------------------------- lightbox ----
+
+function onImageClick(ev) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  const img = ev.currentTarget;
+  if (!img.naturalWidth) { toast("图片还在加载…"); return; }
+  const copy = document.createElement("img");
+  copy.src = img.src;
+  copy.alt = img.alt;
+  openLightbox(copy, img.alt || "图片", img.naturalWidth);
+}
+
+function openLightbox(media, title, baseWidth) {
+  $("#lbTitle").textContent = title || "预览";
+  $("#lbMedia").innerHTML = "";
+  media.draggable = false;
+  media.setAttribute("draggable", "false");
+  $("#lbMedia").append(media);
+  $("#lightbox").hidden = false;
+  state.lightbox = { zoom: 1, baseWidth: Math.max(160, baseWidth || 640) };
+  applyLightboxZoom();
+  $("#lbStage").scrollTop = 0;
+  $("#lbStage").scrollLeft = 0;
+}
+
+function applyLightboxZoom() {
+  const lb = state.lightbox;
+  if (!lb) return;
+  const stage = $("#lbStage");
+  const fit = Math.min(lb.baseWidth, Math.max(160, stage.clientWidth - 36));
+  const media = $("#lbMedia").firstElementChild;
+  if (media) {
+    media.style.width = `${Math.max(80, Math.round(fit * lb.zoom))}px`;
+    media.style.maxWidth = "none";
+    media.style.height = "auto";
+  }
+  $("#lbZoom").textContent = `${Math.round(lb.zoom * 100)}%`;
+}
+
+function zoomLightbox(factor) {
+  const lb = state.lightbox;
+  if (!lb) return;
+  lb.zoom = Math.min(5, Math.max(0.25, lb.zoom * factor));
+  applyLightboxZoom();
+}
+
+function closeLightbox() {
+  $("#lightbox").hidden = true;
+  $("#lbMedia").innerHTML = "";
+  state.lightbox = null;
+}
+
+// ---------------------------------------------------------------- toc -------
+
+
+function renderToc() {
+  const list = $("#tocList");
+  list.innerHTML = "";
+  const items = state.headings;
+  $("#tocCount").textContent = items.length ? String(items.length) : "";
+  if (!items.length) {
+    list.append(el("div", "toc-empty", "当前文件没有标题"));
+    return;
+  }
+  const minLevel = Math.min(...items.map((h) => h.level));
+  items.forEach((h, i) => {
+    const b = el("button", "toc-item", h.text || "(无标题)");
+    b.type = "button";
+    b.title = h.text;
+    b.style.paddingLeft = `${8 + (h.level - minLevel) * 14}px`;
+    b.dataset.idx = String(i);
+    b.addEventListener("click", () => {
+      scrollToEl(h.el);
+      h.el.classList.add("lc-flash");
+      setTimeout(() => h.el.classList.remove("lc-flash"), 2500);
+      setActiveToc(i);
+    });
+    list.append(b);
+  });
+  state.tocActive = -1;
+  updateTocActive();
+}
+
+function setActiveToc(idx) {
+  if (state.tocActive === idx) return;
+  state.tocActive = idx;
+  $("#tocList").querySelectorAll(".toc-item")
+    .forEach((n) => n.classList.toggle("active", n.dataset.idx === String(idx)));
+}
+
+function updateTocActive() {
+  if (!$("#tocList").children.length || !state.headings.length) return;
+  const viewTop = $("#docView").getBoundingClientRect().top + 12;
+  let cur = 0;
+  state.headings.forEach((h, i) => {
+    if (h.el.getBoundingClientRect().top <= viewTop) cur = i;
+  });
+  setActiveToc(cur);
+}
+
+function resetToc() {
+  state.headings = [];
+  state.tocActive = -1;
+  $("#tocList").innerHTML = "";
+  $("#tocCount").textContent = "";
+  $("#tocList").append(el("div", "toc-empty", "当前文件没有标题"));
 }
 
 function wrapTables(article) {
@@ -540,9 +800,30 @@ function interceptLinks(article) {
   }
 }
 
+function withTimeout(promise, ms, message) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+function markMermaidError(node) {
+  const fig = node.parentElement;
+  if (!fig) return;
+  fig.classList.add("mermaid-error");
+  fig.textContent = "⚠ Mermaid 渲染失败，源码如下";
+  const pre = el("pre", "mermaid-src");
+  pre.textContent = node.textContent;
+  fig.append(pre);
+}
+
 async function processMermaid(article) {
   const blocks = [...article.querySelectorAll("pre > code.language-mermaid")];
   if (!blocks.length) return;
+  const token = state.renderSeq;
   const nodes = [];
   for (const code of blocks) {
     const src = code.textContent;
@@ -551,36 +832,50 @@ async function processMermaid(article) {
     div.id = "mmd" + ++state.mermaidId;
     div.textContent = src;
     holder.append(div);
+    const zoom = el("button", "mermaid-zoom", "⤢");
+    zoom.type = "button";
+    zoom.title = "放大查看";
+    zoom.setAttribute("aria-label", "放大查看");
+    zoom.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const svg = holder.querySelector("svg");
+      if (!svg) { toast("图还在渲染，稍等…"); return; }
+      const copy = svg.cloneNode(true);
+      const idx = [...document.querySelectorAll("figure.mermaid-fig")].indexOf(holder) + 1;
+      openLightbox(copy, `Mermaid 图 ${idx}`, svg.getBoundingClientRect().width || 640);
+    });
+    holder.append(zoom);
     code.parentElement.replaceWith(holder);
     nodes.push(div);
   }
-  (async () => {
-    try {
-      const mermaid = await ensureMermaid();
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: state.theme === "dark" ? "dark" : "default",
-        securityLevel: "strict",
-        fontFamily: "system-ui, -apple-system, sans-serif",
-      });
-      await mermaid.run({ nodes });
-    } catch (e) {
-      // mermaid.run throws on the first failing diagram; render leftovers individually
-      for (const n of nodes) {
-        if (n.querySelector("svg")) continue;
-        try { await mermaid.run({ nodes: [n] }); } catch {
-          const fig = n.parentElement;
-          if (fig) {
-            fig.classList.add("mermaid-error");
-            fig.textContent = "⚠ Mermaid 渲染失败，源码如下";
-            const pre = el("pre", "mermaid-src");
-            pre.textContent = n.textContent;
-            fig.append(pre);
-          }
-        }
-      }
+  // mermaid.run is global mutable state; overlapping runs (fast tab switches)
+  // can wedge each other, so renders are serialized and stale ones skipped.
+  state.mermaidChain = state.mermaidChain
+    .then(() => renderMermaidNodes(nodes, token))
+    .catch((e) => console.warn("[lesson-copilot] mermaid queue failed", e));
+}
+
+async function renderMermaidNodes(nodes, token) {
+  if (token !== state.renderSeq) return;
+  try {
+    const mermaid = await ensureMermaid();
+    if (token !== state.renderSeq) return;
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: state.theme === "dark" ? "dark" : "default",
+      securityLevel: "strict",
+      fontFamily: "system-ui, -apple-system, sans-serif",
+    });
+    const live = nodes.filter((n) => n.isConnected && !n.querySelector("svg"));
+    if (!live.length) return;
+    await withTimeout(mermaid.run({ nodes: live }), 15000, "mermaid 渲染超时");
+  } catch (e) {
+    console.warn("[lesson-copilot] mermaid render failed", e);
+    for (const n of nodes) {
+      if (n.isConnected && !n.querySelector("svg")) markMermaidError(n);
     }
-  })();
+  }
 }
 
 function processImages(article) {
@@ -598,6 +893,9 @@ function processImages(article) {
       const url = URL.createObjectURL(blob);
       state.objectUrls.push(url);
       img.src = url;
+      img.classList.add("zoomable");
+      img.title = "点击放大";
+      img.addEventListener("click", onImageClick);
     }).catch(() => {
       img.classList.add("img-failed");
       img.alt = `图片加载失败：${rel}`;
@@ -651,9 +949,17 @@ async function autoReloadTick() {
 // ------------------------------------------------------- selection popup ------
 
 let popupTimer = null;
+function isPopupInteracting() {
+  const pop = $("#popup");
+  const active = document.activeElement;
+  return pop.classList.contains("show") && !!active && (active === pop || pop.contains(active));
+}
 function onSelectionChange() {
   clearTimeout(popupTimer);
   popupTimer = setTimeout(() => {
+    // Focusing the question input collapses the document selection; that must
+    // not close the popup the user is typing into.
+    if (isPopupInteracting()) return;
     const sel = document.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) { hidePopup(); state.lastSelection = null; return; }
     const range = sel.getRangeAt(0);
@@ -706,6 +1012,12 @@ function buildPopup() {
   const pop = $("#popup");
   const grid = $("#actionGrid");
   grid.innerHTML = "";
+  // Keep the text selection alive while clicking popup chrome; the question
+  // input is excluded so it can still receive focus.
+  pop.addEventListener("mousedown", (e) => {
+    if (e.target.closest("input, textarea")) return;
+    e.preventDefault();
+  });
   for (const a of ACTIONS) {
     const btn = el("button", "action-btn");
     btn.title = a.hint;
@@ -848,12 +1160,20 @@ function wrapRangeInMarks(textNodes, start, end) {
   }
 }
 
+function scrollToEl(node) {
+  // scrollIntoView({behavior:"smooth"}) is a no-op in some embedded webviews;
+  // set scrollTop directly so heading jumps always land.
+  const view = $("#docView");
+  const delta = node.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  view.scrollTop = Math.max(0, view.scrollTop + delta - 8);
+}
+
 function scrollToHeading(text) {
   const want = text.trim();
   const h = state.headings.find((x) => x.text === want)
     || state.headings.find((x) => x.text.includes(want) || want.includes(x.text));
   if (!h) return false;
-  h.el.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollToEl(h.el);
   h.el.classList.add("lc-flash");
   setTimeout(() => h.el.classList.remove("lc-flash"), 2500);
   return true;
@@ -899,10 +1219,145 @@ document.addEventListener("keyup", (e) => {
   if (e.shiftKey || e.key.startsWith("Arrow")) setTimeout(onSelectionChange, 0);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { hidePopup(); hideAsk(); }
+  if (e.key === "Escape") { hidePopup(); hideAsk(); hideTabMenu(); closeLightbox(); }
 });
 $("#refreshBtn").addEventListener("click", async () => {
   if (state.doc) { await openDoc(state.doc.path, { silent: true }); toast("已刷新"); }
+});
+$("#docView").addEventListener("scroll", updateTocActive, { passive: true });
+$("#tabMenu").addEventListener("contextmenu", (e) => e.preventDefault());
+document.addEventListener("pointerdown", (e) => {
+  if (!$("#tabMenu").hidden && !e.target.closest("#tabMenu")) hideTabMenu();
+});
+
+// ------------------------------------------------------------- lightbox -----
+
+$("#lbClose").addEventListener("click", closeLightbox);
+$("#lbIn").addEventListener("click", () => zoomLightbox(1.25));
+$("#lbOut").addEventListener("click", () => zoomLightbox(1 / 1.25));
+$("#lbFit").addEventListener("click", () => {
+  if (!state.lightbox) return;
+  state.lightbox.zoom = 1;
+  applyLightboxZoom();
+  $("#lbStage").scrollTo(0, 0);
+});
+$("#lightbox").addEventListener("click", (e) => {
+  if (Date.now() - lbDragEndedAt < 300) return; // ignore the click that ends a pan
+  if (e.target === e.currentTarget || e.target.classList.contains("lb-backdrop")) closeLightbox();
+});
+$("#lbStage").addEventListener("wheel", (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoomLightbox(e.deltaY < 0 ? 1.1 : 1 / 1.1);
+}, { passive: false });
+
+// drag anywhere on the stage to pan the zoomed image
+const lbStage = $("#lbStage");
+let lbDrag = null;
+let lbDragMoved = false;
+let lbDragEndedAt = 0;
+function onLbPointerMove(e) {
+  if (!lbDrag || e.pointerId !== lbDrag.id) return;
+  if (Math.abs(e.clientX - lbDrag.x) + Math.abs(e.clientY - lbDrag.y) > 3) lbDragMoved = true;
+  lbStage.scrollLeft = lbDrag.left - (e.clientX - lbDrag.x);
+  lbStage.scrollTop = lbDrag.top - (e.clientY - lbDrag.y);
+}
+function endLbDrag(e) {
+  if (!lbDrag || (e && e.pointerId !== lbDrag.id)) return;
+  lbDrag = null;
+  if (lbDragMoved) lbDragEndedAt = Date.now();
+  lbDragMoved = false;
+  lbStage.classList.remove("dragging");
+  window.removeEventListener("pointermove", onLbPointerMove);
+  window.removeEventListener("pointerup", endLbDrag);
+  window.removeEventListener("pointercancel", endLbDrag);
+}
+lbStage.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || e.target.closest("button")) return;
+  lbDrag = { id: e.pointerId, x: e.clientX, y: e.clientY, left: lbStage.scrollLeft, top: lbStage.scrollTop };
+  lbStage.classList.add("dragging");
+  window.removeEventListener("pointermove", onLbPointerMove);
+  window.removeEventListener("pointerup", endLbDrag);
+  window.removeEventListener("pointercancel", endLbDrag);
+  window.addEventListener("pointermove", onLbPointerMove);
+  window.addEventListener("pointerup", endLbDrag);
+  window.addEventListener("pointercancel", endLbDrag);
+  e.preventDefault();
+});
+lbStage.addEventListener("dragstart", (e) => e.preventDefault());
+window.addEventListener("resize", () => {
+  if (!$("#lightbox").hidden) applyLightboxZoom();
+});
+
+// ------------------------------------------------------------- side tabs -----
+
+const SIDE_TABS = { files: ["#filesTab", "#filesPanel"], toc: ["#tocTab", "#tocPanel"] };
+function switchSideTab(name) {
+  for (const [key, [btnSel, panelSel]] of Object.entries(SIDE_TABS)) {
+    const on = key === name;
+    $(btnSel).classList.toggle("active", on);
+    $(btnSel).setAttribute("aria-selected", String(on));
+    $(panelSel).hidden = !on;
+  }
+  if (name === "toc") updateTocActive();
+}
+for (const [name, [btnSel]] of Object.entries(SIDE_TABS)) {
+  $(btnSel).addEventListener("click", () => switchSideTab(name));
+}
+
+// ------------------------------------------------------------- splitter ------
+
+const SIDEBAR_MIN = 160;
+const SIDEBAR_DEFAULT = 232;
+function clampSidebarWidth(w) {
+  const max = Math.max(SIDEBAR_MIN, Math.min(560, window.innerWidth - 260));
+  return Math.round(Math.min(max, Math.max(SIDEBAR_MIN, w)));
+}
+function setSidebarWidth(w, persist) {
+  const px = clampSidebarWidth(w);
+  $("#sidebar").style.width = px + "px";
+  if (persist) localStorage.setItem("lesson-copilot:sidebarWidth", String(px));
+  return px;
+}
+setSidebarWidth(Number(localStorage.getItem("lesson-copilot:sidebarWidth")) || SIDEBAR_DEFAULT);
+
+const splitter = $("#splitter");
+let sidebarDrag = null;
+splitter.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || document.body.classList.contains("sidebar-collapsed")) return;
+  sidebarDrag = { x: e.clientX, width: $("#sidebar").getBoundingClientRect().width };
+  splitter.classList.add("dragging");
+  document.body.classList.add("resizing");
+  window.addEventListener("pointermove", onSidebarDrag);
+  window.addEventListener("pointerup", endSidebarDrag, { once: true });
+  window.addEventListener("pointercancel", endSidebarDrag, { once: true });
+  try { splitter.setPointerCapture(e.pointerId); } catch {}
+  e.preventDefault();
+});
+function onSidebarDrag(e) {
+  if (!sidebarDrag) return;
+  setSidebarWidth(sidebarDrag.width + (e.clientX - sidebarDrag.x));
+}
+function endSidebarDrag() {
+  if (!sidebarDrag) return;
+  sidebarDrag = null;
+  splitter.classList.remove("dragging");
+  document.body.classList.remove("resizing");
+  window.removeEventListener("pointermove", onSidebarDrag);
+  window.removeEventListener("pointerup", endSidebarDrag);
+  window.removeEventListener("pointercancel", endSidebarDrag);
+  setSidebarWidth($("#sidebar").getBoundingClientRect().width, true);
+}
+splitter.addEventListener("dblclick", () => setSidebarWidth(SIDEBAR_DEFAULT, true));
+splitter.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  const delta = e.key === "ArrowLeft" ? -16 : 16;
+  setSidebarWidth($("#sidebar").getBoundingClientRect().width + delta, true);
+});
+window.addEventListener("resize", () => {
+  if (document.body.classList.contains("sidebar-collapsed")) return;
+  setSidebarWidth($("#sidebar").getBoundingClientRect().width);
 });
 $("#filterInput").addEventListener("input", (e) => onFilterInput(e.target.value));
 $("#askClose").addEventListener("click", hideAsk);
