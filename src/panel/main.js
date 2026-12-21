@@ -5,6 +5,7 @@
 import { App } from "@modelcontextprotocol/ext-apps/app-with-deps";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
+import katex from "katex";
 import { z } from "zod";
 
 // mermaid 体积 ~3.4MB，超出 ui:// 单资源读取上限（4MB 面板整体即超限），
@@ -59,8 +60,10 @@ const state = {
   renderSeq: 0,
   theme: "light",
   tocActive: -1,
-  tabs: [], // [{ path, scrollTop }]
+  tabs: [], // [{ path, scrollTop, anchor }]
   lightbox: null, // { zoom, baseWidth }
+  scrollRestore: null, // { path, tab, timer }
+  git: {}, // workspace path -> porcelain status code
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -189,6 +192,12 @@ function buildQuestionMessage(question, ctx) {
   ].filter(Boolean).join("\n");
 }
 
+function buildAddFileMessage(path) {
+  // Deliberately minimal: how the Agent should handle it lives in the
+  // lesson-copilot skill, not in the message the user sees.
+  return ["【lesson-copilot｜添加文件到对话】", "", `- 文件：${path}`].join("\n");
+}
+
 // ------------------------------------------------------------ server bridge --
 
 async function callTool(name, args) {
@@ -298,8 +307,13 @@ async function boot() {
   app.onhostcontextchanged = applyTheme;
   applyTheme();
   await initTree();
-  const last = localStorage.getItem("lesson-copilot:last");
-  if (last) openDoc(last).catch(() => {});
+  const active = restoreTabs();
+  const target = active && findTab(active) ? active : localStorage.getItem("lesson-copilot:last");
+  if (target) {
+    await openDoc(target);
+    if (!state.doc && state.tabs.length) await openDoc(state.tabs[0].path);
+  }
+  renderTabs();
   setInterval(autoReloadTick, 2000);
 }
 
@@ -318,6 +332,8 @@ function applyTheme() {
 // -------------------------------------------------------------- file tree -----
 
 async function initTree() {
+  hideTreeMenu();
+  await refreshGitStatus();
   const res = await callTool("fs_list", { path: ".", depth: 1 });
   state.root = res.root || "";
   $("#wsRoot").textContent = shortenPath(state.root);
@@ -326,6 +342,125 @@ async function initTree() {
 
 function shortenPath(p) {
   return p.length > 28 ? "…" + p.slice(-27) : p;
+}
+
+// ---------------------------------------------------------------- git status --
+
+function gitState(code) {
+  const c = code || "";
+  if (c.includes("D")) return "deleted";
+  if (c.includes("?")) return "untracked";
+  if (c.includes("A")) return "added";
+  if (c.includes("R")) return "renamed";
+  if (c.includes("C")) return "copied";
+  return "modified";
+}
+function gitBadge(code) {
+  const c = (code || "").trim();
+  if (c.includes("D")) return "D";
+  if (c.includes("?")) return "?";
+  if (c.includes("A")) return "A";
+  if (c.includes("R")) return "R";
+  if (c.includes("C")) return "C";
+  return "M";
+}
+function applyGitStatus(row) {
+  if (!row || !row.dataset.path) return;
+  const code = state.git[row.dataset.path];
+  const cls = code ? "git-" + gitState(code) : null;
+  row.classList.remove("git-added", "git-modified", "git-deleted", "git-renamed", "git-copied", "git-untracked");
+  let badge = row.querySelector(".git-badge");
+  if (!cls) {
+    if (badge) badge.remove();
+    return;
+  }
+  row.classList.add(cls);
+  if (!badge) {
+    badge = el("span", "git-badge", "");
+    row.append(badge);
+  }
+  badge.textContent = gitBadge(code);
+  badge.title = "git " + code.trim();
+}
+
+async function refreshGitStatus() {
+  try {
+    const r = await callTool("git_status", {});
+    state.git = r && r.files ? r.files : {};
+  } catch {
+    state.git = {};
+  }
+  document.querySelectorAll(".tree-row[data-path]").forEach(applyGitStatus);
+}
+
+// ------------------------------------------------------ tree context menu ----
+
+function isDeletedPath(path) {
+  const code = state.git[path];
+  return !!code && code.includes("D");
+}
+
+function hideTreeMenu() {
+  $("#treeMenu").hidden = true;
+  document.querySelectorAll(".tree-row.menu-target").forEach((r) => r.classList.remove("menu-target"));
+}
+
+function bindTreeRowMenu(row) {
+  row.addEventListener("contextmenu", (e) => openTreeMenu(e, row));
+}
+
+function openTreeMenu(ev, row) {
+  ev.preventDefault();
+  ev.stopPropagation();
+  hideTabMenu();
+  hideTreeMenu();
+  const path = row.dataset.path;
+  const deleted = isDeletedPath(path);
+  const menu = $("#treeMenu");
+  menu.innerHTML = "";
+  const addItem = (label, disabled, run) => {
+    const b = el("button", "tab-menu-item", label);
+    b.type = "button";
+    b.disabled = disabled;
+    b.addEventListener("click", () => { hideTreeMenu(); run(); });
+    menu.append(b);
+  };
+  addItem("打开", deleted, () => openDoc(path));
+  addItem("添加到 AI 对话", deleted, () => addFileToChat(path));
+
+  row.classList.add("menu-target");
+  menu.hidden = false;
+  // fixed positioning: clamp to the viewport so the menu never spills off-screen
+  const left = Math.max(6, Math.min(ev.clientX, window.innerWidth - menu.offsetWidth - 6));
+  const top = Math.max(6, Math.min(ev.clientY, window.innerHeight - menu.offsetHeight - 6));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+async function addFileToChat(path) {
+  try {
+    await app.sendMessage({ role: "user", content: [{ type: "text", text: buildAddFileMessage(path) }] });
+    toast(`已把「${tabLabel(path)}」添加到 AI 对话`, 4000);
+  } catch (e) {
+    toast("发送失败：" + (e && e.message ? e.message : e) + "（宿主可能不支持 ui/message）");
+  }
+}
+
+function appendDeletedRows(container, dirPath, existing) {
+  const prefix = dirPath === "." ? "" : dirPath + "/";
+  for (const [p, code] of Object.entries(state.git)) {
+    if (!code.includes("D") || !p.startsWith(prefix)) continue;
+    const rest = p.slice(prefix.length);
+    if (!rest || rest.includes("/") || existing.has(p)) continue;
+    const row = el("div", "tree-row file");
+    row.dataset.path = p;
+    row.append(el("span", "chev spacer", ""), el("span", "tree-icon", "📄"), el("span", "tree-name", rest));
+    row.title = `${p} · 已删除（git）`;
+    row.addEventListener("click", () => toast("该文件已被删除（git 状态）"));
+    bindTreeRowMenu(row);
+    applyGitStatus(row);
+    container.append(row);
+  }
 }
 
 function renderTreeLevel(container, dirPath, entries) {
@@ -343,9 +478,12 @@ function renderTreeLevel(container, dirPath, entries) {
       if (e.ext === ".md") row.classList.add("md");
       row.title = e.path + (e.size ? ` · ${fmtSize(e.size)}` : "");
       row.addEventListener("click", () => openDoc(e.path));
+      bindTreeRowMenu(row);
+      applyGitStatus(row);
     }
     container.append(row);
   }
+  appendDeletedRows(container, dirPath, new Set(entries.map((e) => e.path)));
 }
 
 async function toggleDir(row, chev, dirPath) {
@@ -374,6 +512,7 @@ async function toggleDir(row, chev, dirPath) {
 let filterCache = null;
 async function onFilterInput(v) {
   const box = $("#tree");
+  hideTreeMenu();
   const q = v.trim().toLowerCase();
   if (!q) {
     filterCache = null;
@@ -394,6 +533,19 @@ async function onFilterInput(v) {
       el("span", "tree-name", h.path));
     row.title = h.path;
     row.addEventListener("click", () => openDoc(h.path));
+    bindTreeRowMenu(row);
+    applyGitStatus(row);
+    frag.append(row);
+  }
+  for (const [p, code] of Object.entries(state.git)) {
+    if (!code.includes("D") || !p.toLowerCase().includes(q) || hits.some((h) => h.path === p)) continue;
+    const row = el("div", "tree-row file");
+    row.dataset.path = p;
+    row.append(el("span", "chev spacer", ""), el("span", "tree-icon", "📄"), el("span", "tree-name", p));
+    row.title = `${p} · 已删除（git）`;
+    row.addEventListener("click", () => toast("该文件已被删除（git 状态）"));
+    bindTreeRowMenu(row);
+    applyGitStatus(row);
     frag.append(row);
   }
   box.innerHTML = "";
@@ -430,13 +582,107 @@ function tabLabel(path) {
   return sameName > 1 ? path : base;
 }
 
+// ---------------------------------------------------------- tab persistence --
+
+const TABS_KEY = "lesson-copilot:tabs";
+let saveTabsTimer = null;
+function scheduleSaveTabs() {
+  clearTimeout(saveTabsTimer);
+  saveTabsTimer = setTimeout(saveTabs, 250);
+}
+function saveTabs() {
+  clearTimeout(saveTabsTimer);
+  saveTabsTimer = null;
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify({
+      active: state.doc ? state.doc.path : null,
+      tabs: state.tabs.map((t) => ({
+        path: t.path,
+        scrollTop: Math.max(0, Math.round(t.scrollTop || 0)),
+        anchor: t.anchor || null,
+      })),
+    }));
+  } catch { /* storage full or unavailable: keep in memory */ }
+}
+function restoreTabs() {
+  try {
+    const raw = localStorage.getItem(TABS_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !Array.isArray(data.tabs)) return null;
+    const seen = new Set();
+    state.tabs = data.tabs
+      .filter((t) => t && typeof t.path === "string" && !seen.has(t.path) && seen.add(t.path))
+      .slice(0, 50)
+      .map((t) => ({
+        path: t.path,
+        scrollTop: Math.max(0, Number(t.scrollTop) || 0),
+        anchor: t.anchor && Number.isInteger(t.anchor.anchorIdx) ? t.anchor : null,
+      }));
+    return typeof data.active === "string" ? data.active : null;
+  } catch {
+    return null;
+  }
+}
+
+// A numeric scrollTop drifts when KaTeX fonts, images or Mermaid change the
+// layout after restore; remember the nearest heading above the viewport too.
+function computeScrollAnchor() {
+  const view = $("#docView");
+  const viewTop = view.getBoundingClientRect().top;
+  let idx = -1;
+  let offset = 0;
+  state.headings.forEach((h, i) => {
+    const top = h.el.getBoundingClientRect().top;
+    if (top <= viewTop + 12) { idx = i; offset = top - viewTop; }
+  });
+  return { anchorIdx: idx, anchorOffset: Math.round(offset) };
+}
+
+function applyRestoreScroll(r) {
+  if (!state.doc || !r || state.doc.path !== r.path) return;
+  const view = $("#docView");
+  const a = r.anchor;
+  if (a && a.anchorIdx >= 0 && state.headings[a.anchorIdx]) {
+    const h = state.headings[a.anchorIdx].el;
+    // scrollIntoView lands on the heading even while fonts/images still change
+    // the document height; later re-applies keep it pinned after reflows.
+    h.scrollIntoView({ block: "start" });
+    view.scrollTop = Math.max(0, view.scrollTop - a.anchorOffset);
+  } else {
+    view.scrollTop = r.scrollTop || 0;
+  }
+  r.ignoreScroll = false;
+}
+
+function cancelScrollRestore() {
+  const r = state.scrollRestore;
+  if (!r) return;
+  clearTimeout(r.timer);
+  state.scrollRestore = null;
+  const tab = state.doc ? findTab(state.doc.path) : null;
+  if (tab) {
+    tab.scrollTop = $("#docView").scrollTop;
+    tab.anchor = computeScrollAnchor();
+    scheduleSaveTabs();
+  }
+}
+
 async function openDoc(relPath, opts = {}) {
   const prev = state.doc ? findTab(state.doc.path) : null;
-  if (prev) prev.scrollTop = $("#docView").scrollTop;
+  if (prev) {
+    if (state.scrollRestore && state.scrollRestore.path === state.doc.path) {
+      prev.scrollTop = state.scrollRestore.scrollTop;
+      prev.anchor = state.scrollRestore.anchor;
+    } else {
+      prev.scrollTop = $("#docView").scrollTop;
+      prev.anchor = computeScrollAnchor();
+    }
+  }
   let tab = findTab(relPath);
   const added = !tab;
   if (!tab) {
-    tab = { path: relPath, scrollTop: 0 };
+    tab = { path: relPath, scrollTop: 0, anchor: null };
     state.tabs.push(tab);
     renderTabs();
   }
@@ -449,6 +695,7 @@ async function openDoc(relPath, opts = {}) {
     if (added) {
       state.tabs = state.tabs.filter((t) => t !== tab);
       renderTabs();
+      saveTabs();
     }
     return;
   }
@@ -476,7 +723,24 @@ async function openDoc(relPath, opts = {}) {
   else renderBinaryDoc(relPath, res);
   if (kind !== "md") resetToc();
 
-  $("#docView").scrollTop = tab.scrollTop;
+  if (state.scrollRestore) clearTimeout(state.scrollRestore.timer);
+  const restore = {
+    path: relPath,
+    anchor: tab.anchor,
+    scrollTop: tab.scrollTop,
+    ignoreScroll: true,
+    timer: setTimeout(() => { state.scrollRestore = null; }, 8000),
+  };
+  state.scrollRestore = restore;
+  const kick = () => { if (state.scrollRestore === restore) applyRestoreScroll(restore); };
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(kick).catch(kick);
+    setTimeout(kick, 1200);
+  } else {
+    kick();
+  }
+  for (const ms of [500, 1500, 3000, 5000]) setTimeout(kick, ms);
+  saveTabs();
 }
 
 function markActiveTreeRow(path) {
@@ -537,6 +801,7 @@ function clearDoc() {
   markActiveTreeRow(null);
   resetToc();
   localStorage.removeItem("lesson-copilot:last");
+  localStorage.removeItem(TABS_KEY);
   renderTabs();
 }
 
@@ -545,11 +810,20 @@ async function closeTabs(paths) {
   if (!set.size) return;
   const activePath = state.doc ? state.doc.path : null;
   const activeTab = activePath ? findTab(activePath) : null;
-  if (activeTab) activeTab.scrollTop = $("#docView").scrollTop;
+  if (activeTab) {
+    if (state.scrollRestore && state.scrollRestore.path === activePath) {
+      activeTab.scrollTop = state.scrollRestore.scrollTop;
+      activeTab.anchor = state.scrollRestore.anchor;
+    } else {
+      activeTab.scrollTop = $("#docView").scrollTop;
+      activeTab.anchor = computeScrollAnchor();
+    }
+  }
   const activeIdx = state.tabs.findIndex((t) => t.path === activePath);
   const closingActive = !!activePath && set.has(activePath);
   state.tabs = state.tabs.filter((t) => !set.has(t.path));
   hideTabMenu();
+  saveTabs();
   if (!closingActive) {
     renderTabs();
     return;
@@ -655,6 +929,7 @@ function renderDoc(text, opts = {}) {
   renderToc();
   wrapTables(article);
   interceptLinks(article);
+  renderMath(article);
   processMermaid(article);
   processImages(article);
   view.scrollTop = keepScroll;
@@ -776,8 +1051,65 @@ function resetToc() {
   $("#tocList").append(el("div", "toc-empty", "当前文件没有标题"));
 }
 
-function wrapTables(article) {
-  for (const t of article.querySelectorAll("table")) {
+// ---------------------------------------------------------------- math -------
+
+// $$...$$ is display math; $...$ is inline math (no space right after the
+// opening dollar / before the closing one, so "$60 and $70" stays plain text).
+const MATH_RE = /\$\$([\s\S]+?)\$\$|(?<!\\)\$(?!\s)([^$\n]*?)(?<!\s)\$(?!\d)/g;
+
+function renderMath(root) {
+  if (!root) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !node.nodeValue.includes("$")) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p || p.closest("code, pre, script, style, .katex")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+
+  for (const node of nodes) {
+    if (!node.isConnected) continue;
+    const text = node.nodeValue;
+    const parent = node.parentElement;
+    if (parent && parent.children.length === 0 && /^\s*\$\$[\s\S]+\$\$\s*$/.test(text)) {
+      const div = el("div", "math-block");
+      try {
+        div.innerHTML = katex.renderToString(text.trim().slice(2, -2).trim(), {
+          displayMode: true, throwOnError: false, strict: false,
+        });
+      } catch { div.textContent = text; }
+      parent.replaceWith(div);
+      continue;
+    }
+
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let matched = false;
+    MATH_RE.lastIndex = 0;
+    let m;
+    while ((m = MATH_RE.exec(text))) {
+      matched = true;
+      if (m.index > last) frag.append(text.slice(last, m.index));
+      const tex = (m[1] != null ? m[1] : m[2]).trim();
+      const span = el("span", "math-inline");
+      try {
+        span.innerHTML = katex.renderToString(tex, {
+          displayMode: m[1] != null, throwOnError: false, strict: false,
+        });
+      } catch { span.textContent = m[0]; }
+      frag.append(span);
+      last = m.index + m[0].length;
+    }
+    if (!matched) continue;
+    if (last < text.length) frag.append(text.slice(last));
+    node.replaceWith(frag);
+  }
+}
+
+function wrapTables(article) {  for (const t of article.querySelectorAll("table")) {
     if (t.parentElement?.classList.contains("table-wrap")) continue;
     const w = el("div", "table-wrap");
     t.replaceWith(w);
@@ -941,6 +1273,7 @@ async function autoReloadTick() {
       state.doc && (state.doc.mtimeMs = st.mtimeMs);
       state.lastSelection = savedSel;
       toast("文件已更新（Agent 改动或外部修改）", 2500);
+      refreshGitStatus();
     }
   } catch { /* ignore */ }
   reloading = false;
@@ -1096,6 +1429,7 @@ function renderAskAnswer(mdText) {
   $("#askA").innerHTML = DOMPurify.sanitize(marked.parse(mdText, { gfm: true }), {
     FORBID_TAGS: ["style", "script", "iframe", "img"],
   });
+  renderMath($("#askA"));
 }
 function hideAsk() {
   $("#askPanel").classList.remove("show");
@@ -1219,15 +1553,36 @@ document.addEventListener("keyup", (e) => {
   if (e.shiftKey || e.key.startsWith("Arrow")) setTimeout(onSelectionChange, 0);
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { hidePopup(); hideAsk(); hideTabMenu(); closeLightbox(); }
+  if (e.key === "Escape") { hidePopup(); hideAsk(); hideTabMenu(); hideTreeMenu(); closeLightbox(); }
 });
 $("#refreshBtn").addEventListener("click", async () => {
   if (state.doc) { await openDoc(state.doc.path, { silent: true }); toast("已刷新"); }
+  refreshGitStatus();
 });
-$("#docView").addEventListener("scroll", updateTocActive, { passive: true });
+$("#docView").addEventListener("scroll", () => {
+  updateTocActive();
+  if (state.scrollRestore && state.scrollRestore.ignoreScroll) return; // transient pre-restore layout
+  const tab = state.doc ? findTab(state.doc.path) : null;
+  if (tab) {
+    tab.scrollTop = $("#docView").scrollTop;
+    tab.anchor = computeScrollAnchor();
+    scheduleSaveTabs();
+  }
+}, { passive: true });
+$("#docView").addEventListener("wheel", cancelScrollRestore, { passive: true });
+$("#docView").addEventListener("touchmove", cancelScrollRestore, { passive: true });
+$("#docView").addEventListener("pointerdown", cancelScrollRestore, { passive: true });
+document.addEventListener("keydown", (e) => {
+  if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) cancelScrollRestore();
+});
+window.addEventListener("pagehide", saveTabs);
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveTabs(); });
 $("#tabMenu").addEventListener("contextmenu", (e) => e.preventDefault());
+$("#treeMenu").addEventListener("contextmenu", (e) => e.preventDefault());
+$("#tree").addEventListener("scroll", hideTreeMenu, { passive: true });
 document.addEventListener("pointerdown", (e) => {
   if (!$("#tabMenu").hidden && !e.target.closest("#tabMenu")) hideTabMenu();
+  if (!$("#treeMenu").hidden && !e.target.closest("#treeMenu")) hideTreeMenu();
 });
 
 // ------------------------------------------------------------- lightbox -----

@@ -53,7 +53,12 @@ send({ jsonrpc: "2.0", method: "notifications/initialized" });
 // 2. tools/list
 const tools = await rpc("tools/list", {});
 const names = tools.result?.tools?.map((t) => t.name).sort();
-ok("tools/list has fs_list/fs_read/fs_stat", JSON.stringify(names) === JSON.stringify(["fs_list", "fs_read", "fs_stat"]), names);
+ok("tools/list has fs_list/fs_read/fs_stat/git_status", JSON.stringify(names) === JSON.stringify(["fs_list", "fs_read", "fs_stat", "git_status"]), names);
+
+// 2b. git status snapshot
+const gs = await rpc("tools/call", { name: "git_status", arguments: {} });
+const gsj = gs.result?.structuredContent || JSON.parse(gs.result?.content?.[0]?.text || "{}");
+ok("git_status returns files map", gsj && typeof gsj.files === "object", Object.keys(gsj?.files || {}).slice(0, 3));
 
 // 3. fs_list on the lessons workspace
 const listed = await rpc("tools/call", { name: "fs_list", arguments: { path: ".", depth: 1 } });

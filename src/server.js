@@ -9,6 +9,7 @@ import { registerAppResource } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -107,6 +108,33 @@ function listDir(rel, depth, out = []) {
 }
 
 const server = new McpServer({ name: "lesson-copilot", version: VERSION });
+
+// Read-only `git status --porcelain -z` snapshot used by the panel to tint
+// changed files in the tree. Codes are the raw two-column porcelain status.
+function gitStatusMap() {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      { cwd: WORKSPACE_ROOT, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) return resolve({ root: WORKSPACE_ROOT, files: {}, error: err.message });
+        const parts = String(stdout).split("\0");
+        const files = {};
+        for (let i = 0; i < parts.length; i++) {
+          const rec = parts[i];
+          if (!rec) continue;
+          const code = rec.slice(0, 2);
+          let file = rec.slice(3);
+          // renames/copies are followed by the original path as a second NUL record
+          if (code[0] === "R" || code[0] === "C") file = parts[++i] || file;
+          files[file] = code;
+        }
+        resolve({ root: WORKSPACE_ROOT, files });
+      },
+    );
+  });
+}
 
 // ---- UI resources -------------------------------------------------------------
 
@@ -217,6 +245,18 @@ server.registerTool(
     const out = st
       ? { path: rel, exists: true, isDirectory: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs }
       : { path: rel, exists: false };
+    return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
+  },
+);
+
+server.registerTool(
+  "git_status", {
+    title: "查看 Git 变更状态",
+    description: "Read-only `git status --porcelain` snapshot for the workspace. Returns { files: { path: status } }; status codes are the raw two-column porcelain codes (e.g. ' M', 'A ', 'D ', '??', 'R ').",
+    inputSchema: {},
+  },
+  async () => {
+    const out = await gitStatusMap();
     return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
   },
 );

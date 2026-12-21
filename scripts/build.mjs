@@ -61,7 +61,22 @@ const panel = await esbuild.build({
   logLevel: "info",
 });
 const js = panel.outputFiles[0].text.replace(/<\/script>/gi, "<\\/script>");
-const css = await readFile(path.join(root, "src/panel/style.css"), "utf8");
+// KaTeX CSS with woff2 fonts inlined (woff/ttf dropped); keeps formulas crisp
+// while staying a single panel.html resource.
+const katex = await esbuild.build({
+  stdin: {
+    contents: '@import "katex/dist/katex.min.css";',
+    resolveDir: root,
+    loader: "css",
+  },
+  bundle: true,
+  minify: true,
+  write: false,
+  loader: { ".woff2": "dataurl", ".woff": "empty", ".ttf": "empty" },
+  logLevel: "warning",
+});
+const katexCss = katex.outputFiles[0].text;
+const css = (await readFile(path.join(root, "src/panel/style.css"), "utf8")) + "\n" + katexCss;
 const template = await readFile(path.join(root, "src/panel/panel.template.html"), "utf8");
 const html = template.replace("/*__CSS__*/", () => css).replace("/*__JS__*/", () => js);
 await writeFile(path.join(root, "dist/ui/panel.html"), html);

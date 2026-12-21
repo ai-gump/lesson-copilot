@@ -36815,6 +36815,7 @@ function G(B, Q, F, V, q) {
 // src/server.js
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 var PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 var PANEL_FILE = path.join(PLUGIN_ROOT, "dist", "ui", "panel.html");
@@ -36966,6 +36967,29 @@ function listDir(rel, depth, out = []) {
   return out;
 }
 var server = new McpServer({ name: "lesson-copilot", version: VERSION });
+function gitStatusMap() {
+  return new Promise((resolve2) => {
+    execFile(
+      "git",
+      ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      { cwd: WORKSPACE_ROOT, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout) => {
+        if (err) return resolve2({ root: WORKSPACE_ROOT, files: {}, error: err.message });
+        const parts = String(stdout).split("\0");
+        const files = {};
+        for (let i = 0; i < parts.length; i++) {
+          const rec = parts[i];
+          if (!rec) continue;
+          const code = rec.slice(0, 2);
+          let file2 = rec.slice(3);
+          if (code[0] === "R" || code[0] === "C") file2 = parts[++i] || file2;
+          files[file2] = code;
+        }
+        resolve2({ root: WORKSPACE_ROOT, files });
+      }
+    );
+  });
+}
 G(
   server,
   "panel",
@@ -37074,6 +37098,18 @@ server.registerTool(
     const abs = resolveSafe(rel);
     const st = await fs.promises.stat(abs).catch(() => null);
     const out = st ? { path: rel, exists: true, isDirectory: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs } : { path: rel, exists: false };
+    return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
+  }
+);
+server.registerTool(
+  "git_status",
+  {
+    title: "\u67E5\u770B Git \u53D8\u66F4\u72B6\u6001",
+    description: "Read-only `git status --porcelain` snapshot for the workspace. Returns { files: { path: status } }; status codes are the raw two-column porcelain codes (e.g. ' M', 'A ', 'D ', '??', 'R ').",
+    inputSchema: {}
+  },
+  async () => {
+    const out = await gitStatusMap();
     return { content: [{ type: "text", text: JSON.stringify(out) }], structuredContent: out };
   }
 );
