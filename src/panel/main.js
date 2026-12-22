@@ -64,6 +64,7 @@ const state = {
   lightbox: null, // { zoom, baseWidth }
   scrollRestore: null, // { path, tab, timer }
   git: {}, // workspace path -> porcelain status code
+  treeScroll: null, // tree scrollTop parked while the files tab is hidden
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -495,6 +496,10 @@ async function toggleDir(row, chev, dirPath) {
     row.classList.toggle("open", !open);
     return;
   }
+  await loadDir(row, chev, dirPath);
+}
+
+async function loadDir(row, chev, dirPath) {
   chev.textContent = "…";
   try {
     const res = await callTool("fs_list", { path: dirPath, depth: 1 });
@@ -509,15 +514,86 @@ async function toggleDir(row, chev, dirPath) {
   }
 }
 
+// Re-read the tree from disk, keeping expanded folders, the scroll position and
+// the active row. Runs on sidebar tab switches and the manual refresh button;
+// clearing the path filter also goes through here, passing the folders to restore.
+let treeRefreshInflight = null;
+function refreshTree(opts = {}) {
+  const prev = treeRefreshInflight;
+  // A plain refresh piggy-backs on the one in flight; a refresh carrying an
+  // explicit expansion must wait for it and run on the rebuilt tree.
+  if (prev && !opts.expandDirs) return prev;
+  const run = runTreeRefresh(opts, prev).finally(() => {
+    if (treeRefreshInflight === run) treeRefreshInflight = null;
+  });
+  treeRefreshInflight = run;
+  return run;
+}
+
+async function runTreeRefresh(opts, prev) {
+  if (prev) { try { await prev; } catch { /* the earlier run reports its own error */ } }
+  if (!state.connected) return false;
+  hideTreeMenu();
+  const btn = $("#treeRefresh");
+  btn.classList.add("spin");
+  try {
+    await refreshGitStatus();
+    // While the files tab is hidden the tree has no layout, so a scrollTop
+    // cannot be written back; park it and apply it when the tab is shown.
+    const tree = $("#tree");
+    const hidden = $("#filesPanel").hidden;
+    const top = opts.scrollTop != null ? opts.scrollTop : hidden ? state.treeScroll : tree.scrollTop;
+    const q = $("#filterInput").value.trim();
+    if (q) {
+      filterCache = null; // rescan, so new files become findable
+      await onFilterInput(q);
+    } else {
+      const res = await callTool("fs_list", { path: ".", depth: 1 });
+      state.root = res.root || state.root;
+      // parents first so each child row exists by the time it is reached
+      const openDirs = (opts.expandDirs || [...tree.querySelectorAll(".tree-row.dir.open")].map((r) => r.dataset.path))
+        .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+      renderTreeLevel(tree, ".", res.entries);
+      for (const dir of openDirs) {
+        const row = tree.querySelector(`.tree-row.dir[data-path="${CSS.escape(dir)}"]`);
+        // missing = deleted or renamed; already open = the user expanded it meanwhile
+        if (!row || row.classList.contains("open")) continue;
+        await loadDir(row, row.querySelector(".chev"), dir);
+      }
+    }
+    if (hidden) state.treeScroll = top;
+    else { tree.scrollTop = top || 0; state.treeScroll = null; }
+    markActiveTreeRow(state.doc ? state.doc.path : null);
+    $("#wsRoot").textContent = shortenPath(state.root || "");
+    return true;
+  } catch (e) {
+    toast("刷新文件树失败：" + (e && e.message ? e.message : e));
+    return false;
+  } finally {
+    btn.classList.remove("spin");
+  }
+}
+
 let filterCache = null;
+let beforeFilter = null; // { dirs, scrollTop } — the tree as it was before filtering began
 async function onFilterInput(v) {
   const box = $("#tree");
   hideTreeMenu();
   const q = v.trim().toLowerCase();
   if (!q) {
     filterCache = null;
-    await initTree();
+    const back = beforeFilter;
+    beforeFilter = null;
+    // leaving filter mode: bring back what was expanded before the flat hit list replaced it
+    if (back) await refreshTree({ expandDirs: back.dirs, scrollTop: back.scrollTop });
+    else await initTree();
     return;
+  }
+  if (beforeFilter === null) {
+    beforeFilter = {
+      dirs: [...box.querySelectorAll(".tree-row.dir.open")].map((r) => r.dataset.path),
+      scrollTop: box.scrollTop,
+    };
   }
   if (!filterCache) {
     try { filterCache = flattenEntries((await callTool("fs_list", { path: ".", depth: 9 })).entries); }
@@ -1655,10 +1731,21 @@ function switchSideTab(name) {
     $(panelSel).hidden = !on;
   }
   if (name === "toc") updateTocActive();
+  if (name === "files" && state.treeScroll != null) {
+    // the tree was refreshed while hidden: put its scroll position back first,
+    // so the refresh below snapshots the right value
+    $("#tree").scrollTop = state.treeScroll;
+  }
+  // the tree is what goes stale (new / renamed / deleted files, git colours),
+  // so every switch re-reads it instead of making the user refresh by hand
+  refreshTree();
 }
 for (const [name, [btnSel]] of Object.entries(SIDE_TABS)) {
   $(btnSel).addEventListener("click", () => switchSideTab(name));
 }
+$("#treeRefresh").addEventListener("click", async () => {
+  if (await refreshTree()) toast("文件树已刷新", 2000);
+});
 
 // ------------------------------------------------------------- splitter ------
 

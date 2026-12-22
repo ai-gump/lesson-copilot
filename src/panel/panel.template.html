@@ -11,9 +11,12 @@
   <body>
     <div id="app">
       <aside id="sidebar">
-        <div class="side-tabs" role="tablist" aria-label="侧栏视图">
-          <button id="filesTab" class="side-tab active" role="tab" aria-selected="true" aria-controls="filesPanel">文件</button>
-          <button id="tocTab" class="side-tab" role="tab" aria-selected="false" aria-controls="tocPanel">目录<span id="tocCount"></span></button>
+        <div class="side-bar">
+          <div class="side-tabs" role="tablist" aria-label="侧栏视图">
+            <button id="filesTab" class="side-tab active" role="tab" aria-selected="true" aria-controls="filesPanel">文件</button>
+            <button id="tocTab" class="side-tab" role="tab" aria-selected="false" aria-controls="tocPanel">目录<span id="tocCount"></span></button>
+          </div>
+          <button id="treeRefresh" class="side-refresh" title="刷新文件树（重新读取目录与 git 状态）" aria-label="刷新文件树">⟳</button>
         </div>
         <div id="filesPanel" class="side-panel" role="tabpanel">
           <div id="wsRoot" title="">…</div>

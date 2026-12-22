@@ -1,6 +1,6 @@
 {
   "name": "lesson-copilot",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "description": "Lesson 共读优化面板：浏览仓库文件、增强阅读 Markdown（Mermaid/图片），选中文本一键让 Agent 讲人话/展开论据/查引用，或自定义问答。",
   "description_i18n": {
     "en": "Co-read and polish lessons: browse workspace files, render Markdown with Mermaid/images, select text for one-click agent optimization (plain-language rewrite, expand evidence, verify citations) or custom Q&A.",
