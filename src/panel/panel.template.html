@@ -14,13 +14,21 @@
         <div class="side-bar">
           <div class="side-tabs" role="tablist" aria-label="侧栏视图">
             <button id="filesTab" class="side-tab active" role="tab" aria-selected="true" aria-controls="filesPanel">文件</button>
-            <button id="tocTab" class="side-tab" role="tab" aria-selected="false" aria-controls="tocPanel">目录<span id="tocCount"></span></button>
+            <button id="tocTab" class="side-tab" role="tab" aria-selected="false" aria-controls="tocPanel">目录<span id="tocCount" class="count-pill"></span></button>
           </div>
-          <button id="treeRefresh" class="side-refresh" title="刷新文件树（重新读取目录与 git 状态）" aria-label="刷新文件树">⟳</button>
+          <button id="treeRefresh" class="icon-btn" title="刷新文件树（重新读取目录与 git 状态）" aria-label="刷新文件树">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.7"/><path d="M13.4 2.6v3.2h-3.2"/></svg>
+          </button>
         </div>
         <div id="filesPanel" class="side-panel" role="tabpanel">
-          <div id="wsRoot" title="">…</div>
-          <input id="filterInput" type="search" placeholder="过滤文件路径…" spellcheck="false" />
+          <div id="wsRoot" title=""></div>
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.3"/><path d="M10.3 10.3l3.4 3.4"/></svg>
+            <input id="filterInput" type="search" placeholder="过滤文件路径" spellcheck="false" autocomplete="off" />
+            <button id="filterClear" class="search-clear" title="清空" aria-label="清空" hidden>
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+            </button>
+          </div>
           <nav id="tree"></nav>
         </div>
         <div id="tocPanel" class="side-panel" role="tabpanel" hidden>
@@ -32,10 +40,14 @@
       <main id="main">
         <div id="docTabs" role="tablist" aria-label="打开的文件"></div>
         <header id="docHeader">
-          <button id="sidebarToggle" title="收起/展开文件树">☰</button>
-          <div id="docPath">打开左侧文件开始共读</div>
+          <button id="sidebarToggle" class="icon-btn" title="收起/展开文件树" aria-label="收起/展开文件树">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M6.5 3v10"/></svg>
+          </button>
+          <div id="docPath"><span id="crumbDir"></span><span id="crumbName">打开左侧文件开始共读</span></div>
           <div id="docMeta"></div>
-          <button id="refreshBtn" title="重新加载当前文件">⟳</button>
+          <button id="refreshBtn" class="icon-btn" title="重新加载当前文件" aria-label="重新加载当前文件">
+            <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.2 8a5.2 5.2 0 1 1-1.5-3.7"/><path d="M13.4 2.6v3.2h-3.2"/></svg>
+          </button>
         </header>
         <div id="docView"></div>
         <div id="tabMenu" hidden></div>
@@ -55,7 +67,9 @@
     <div id="askPanel">
       <div id="askHead">
         <div id="askQ"></div>
-        <button id="askClose" title="关闭">✕</button>
+        <button id="askClose" class="icon-btn" title="关闭" aria-label="关闭">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+        </button>
       </div>
       <div id="askA" class="md-body"></div>
     </div>
@@ -69,13 +83,19 @@
       <div class="lb-window">
         <div class="lb-bar">
           <span id="lbTitle"></span>
-          <button id="lbClose" title="关闭" aria-label="关闭">✕</button>
+          <button id="lbClose" class="icon-btn" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg>
+          </button>
         </div>
         <div id="lbStage"><div id="lbMedia"></div></div>
         <div class="lb-controls">
-          <button id="lbOut" title="缩小" aria-label="缩小">−</button>
+          <button id="lbOut" title="缩小" aria-label="缩小">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+          </button>
           <span id="lbZoom">100%</span>
-          <button id="lbIn" title="放大" aria-label="放大">+</button>
+          <button id="lbIn" title="放大" aria-label="放大">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
           <button id="lbFit" title="适应窗口">适应</button>
         </div>
       </div>

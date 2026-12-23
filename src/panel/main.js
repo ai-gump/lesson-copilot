@@ -75,6 +75,56 @@ const el = (tag, cls, text) => {
   return n;
 };
 
+// Inline icon set on a 16px grid, used for the tree, tabs and chrome.
+const ICONS = {
+  chev: '<path d="M6 4l4 4-4 4"/>',
+  folder: '<path d="M1.7 4.6c0-.9.7-1.6 1.6-1.6h2.9l1.5 1.5h4.9c.9 0 1.6.7 1.6 1.6v5.8c0 .9-.7 1.6-1.6 1.6H3.3c-.9 0-1.6-.7-1.6-1.6V4.6z" fill="currentColor" stroke="none"/>',
+  file: '<path d="M4.2 1.8h4.9l3 3v9.4a.5.5 0 0 1-.5.5H4.2a.5.5 0 0 1-.5-.5V2.3a.5.5 0 0 1 .5-.5z"/><path d="M9 1.8v3.1h3.1"/>',
+  md: '<rect x="1.5" y="2.8" width="13" height="10.4" rx="2.2" fill="currentColor" opacity=".16" stroke="none"/><path d="M4 10.3V6.2l1.9 2 1.9-2v4.1M11.9 6.2v4.1M10.2 8.6l1.7 1.7 1.7-1.7"/>',
+  image: '<path d="M4.2 1.8h4.9l3 3v9.4a.5.5 0 0 1-.5.5H4.2a.5.5 0 0 1-.5-.5V2.3a.5.5 0 0 1 .5-.5z"/><path d="M9 1.8v3.1h3.1"/><circle cx="6.2" cy="7.6" r="1"/><path d="M3.9 11.6l2.4-2.2 1.8 1.6 2.2-2.2 1.8 1.9"/>',
+  close: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  copy: '<rect x="5.3" y="5.3" width="8" height="8" rx="1.6"/><path d="M10.7 5.3V3.9c0-.7-.6-1.3-1.3-1.3H3.9c-.7 0-1.3.6-1.3 1.3v5.5c0 .7.6 1.3 1.3 1.3h1.4"/>',
+  check: '<path d="M3.2 8.4l3 3 6.6-6.8"/>',
+  zoom: '<path d="M2.8 6.2V2.8h3.4M13.2 9.8v3.4H9.8M2.8 2.8l4.4 4.4M13.2 13.2L8.8 8.8"/>',
+  box: '<path d="M8 1.8l5.6 3.1v6.2L8 14.2l-5.6-3.1V4.9L8 1.8z"/><path d="M2.4 4.9L8 8l5.6-3.1M8 8v6.2"/>',
+};
+function icon(name, size = 16) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.4");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = ICONS[name] || "";
+  return svg;
+}
+
+function fileIcon(entry) {
+  const ext = (entry.ext || (entry.path.match(/\.([a-z0-9]+)$/i) || [])[1] || "").toLowerCase();
+  const dot = ext.startsWith(".") ? ext : "." + ext;
+  if (dot === ".md" || dot === ".markdown") return icon("md");
+  if (isImageExt(dot)) return icon("image");
+  return icon("file");
+}
+
+// One tree row: [chevron] [icon] name … [git chip]. Folders get a chevron,
+// files a spacer of the same width so the icons line up.
+function buildTreeRow(path, name, kind) {
+  const row = el("div", "tree-row" + (kind === "dir" ? " dir" : " file"));
+  row.dataset.path = path;
+  const chev = el("span", kind === "dir" ? "chev" : "chev spacer");
+  if (kind === "dir") chev.append(icon("chev"));
+  const ic = el("span", "tree-icon");
+  ic.append(kind === "dir" ? icon("folder") : fileIcon({ path, ext: kind }));
+  row.append(chev, ic, el("span", "tree-name", name));
+  if (kind === ".md" || kind === ".markdown") row.classList.add("md");
+  return { row, chev };
+}
+
 // ------------------------------------------------------------- actions -------
 
 // Each action becomes a self-contained agent instruction. The wording distills
@@ -337,12 +387,8 @@ async function initTree() {
   await refreshGitStatus();
   const res = await callTool("fs_list", { path: ".", depth: 1 });
   state.root = res.root || "";
-  $("#wsRoot").textContent = shortenPath(state.root);
+  setWsRoot();
   renderTreeLevel($("#tree"), ".", res.entries);
-}
-
-function shortenPath(p) {
-  return p.length > 28 ? "…" + p.slice(-27) : p;
 }
 
 // ---------------------------------------------------------------- git status --
@@ -381,6 +427,7 @@ function applyGitStatus(row) {
     row.append(badge);
   }
   badge.textContent = gitBadge(code);
+  badge.dataset.git = gitBadge(code);
   badge.title = "git " + code.trim();
 }
 
@@ -453,9 +500,7 @@ function appendDeletedRows(container, dirPath, existing) {
     if (!code.includes("D") || !p.startsWith(prefix)) continue;
     const rest = p.slice(prefix.length);
     if (!rest || rest.includes("/") || existing.has(p)) continue;
-    const row = el("div", "tree-row file");
-    row.dataset.path = p;
-    row.append(el("span", "chev spacer", ""), el("span", "tree-icon", "📄"), el("span", "tree-name", rest));
+    const { row } = buildTreeRow(p, rest, ".md");
     row.title = `${p} · 已删除（git）`;
     row.addEventListener("click", () => toast("该文件已被删除（git 状态）"));
     bindTreeRowMenu(row);
@@ -467,16 +512,10 @@ function appendDeletedRows(container, dirPath, existing) {
 function renderTreeLevel(container, dirPath, entries) {
   container.innerHTML = "";
   for (const e of entries) {
-    const row = el("div", "tree-row" + (e.type === "dir" ? " dir" : " file"));
-    row.dataset.path = e.path;
+    const { row, chev } = buildTreeRow(e.path, e.name, e.type === "dir" ? "dir" : e.ext);
     if (e.type === "dir") {
-      const chev = el("span", "chev", "▸");
-      row.append(chev, el("span", "tree-icon", "📁"), el("span", "tree-name", e.name));
       row.addEventListener("click", () => toggleDir(row, chev, e.path));
     } else {
-      const icon = e.ext === ".md" ? "📘" : isImageExt(e.ext) ? "🖼" : "📄";
-      row.append(el("span", "chev spacer", ""), el("span", "tree-icon", icon), el("span", "tree-name", e.name));
-      if (e.ext === ".md") row.classList.add("md");
       row.title = e.path + (e.size ? ` · ${fmtSize(e.size)}` : "");
       row.addEventListener("click", () => openDoc(e.path));
       bindTreeRowMenu(row);
@@ -492,7 +531,6 @@ async function toggleDir(row, chev, dirPath) {
   if (kids && kids.classList.contains("tree-kids")) {
     const open = kids.style.display !== "none";
     kids.style.display = open ? "none" : "";
-    chev.textContent = open ? "▸" : "▾";
     row.classList.toggle("open", !open);
     return;
   }
@@ -500,18 +538,26 @@ async function toggleDir(row, chev, dirPath) {
 }
 
 async function loadDir(row, chev, dirPath) {
-  chev.textContent = "…";
+  chev.classList.add("loading");
   try {
     const res = await callTool("fs_list", { path: dirPath, depth: 1 });
     const box = el("div", "tree-kids");
     renderTreeLevel(box, dirPath, res.entries);
     row.after(box);
-    chev.textContent = "▾";
     row.classList.add("open");
   } catch (e) {
-    chev.textContent = "▸";
     toast("读取目录失败：" + e.message);
+  } finally {
+    chev.classList.remove("loading");
   }
+}
+
+function setWsRoot() {
+  const root = state.root || "";
+  const node = $("#wsRoot");
+  // the repo name is what the reader recognises; the full path stays in the tooltip
+  node.textContent = root.split(/[\\/]/).filter(Boolean).pop() || root || "…";
+  node.title = root;
 }
 
 // Re-read the tree from disk, keeping expanded folders, the scroll position and
@@ -564,7 +610,7 @@ async function runTreeRefresh(opts, prev) {
     if (hidden) state.treeScroll = top;
     else { tree.scrollTop = top || 0; state.treeScroll = null; }
     markActiveTreeRow(state.doc ? state.doc.path : null);
-    $("#wsRoot").textContent = shortenPath(state.root || "");
+    setWsRoot();
     return true;
   } catch (e) {
     toast("刷新文件树失败：" + (e && e.message ? e.message : e));
@@ -579,6 +625,7 @@ let beforeFilter = null; // { dirs, scrollTop } — the tree as it was before fi
 async function onFilterInput(v) {
   const box = $("#tree");
   hideTreeMenu();
+  $("#filterClear").hidden = !v;
   const q = v.trim().toLowerCase();
   if (!q) {
     filterCache = null;
@@ -603,10 +650,7 @@ async function onFilterInput(v) {
   const frag = document.createDocumentFragment();
   if (!hits.length) frag.append(el("div", "tree-empty", "无匹配文件"));
   for (const h of hits) {
-    const row = el("div", "tree-row file" + (h.ext === ".md" ? " md" : ""));
-    row.dataset.path = h.path;
-    row.append(el("span", "chev spacer", ""), el("span", "tree-icon", h.ext === ".md" ? "📘" : "📄"),
-      el("span", "tree-name", h.path));
+    const { row } = buildTreeRow(h.path, h.path, h.ext);
     row.title = h.path;
     row.addEventListener("click", () => openDoc(h.path));
     bindTreeRowMenu(row);
@@ -615,9 +659,7 @@ async function onFilterInput(v) {
   }
   for (const [p, code] of Object.entries(state.git)) {
     if (!code.includes("D") || !p.toLowerCase().includes(q) || hits.some((h) => h.path === p)) continue;
-    const row = el("div", "tree-row file");
-    row.dataset.path = p;
-    row.append(el("span", "chev spacer", ""), el("span", "tree-icon", "📄"), el("span", "tree-name", p));
+    const { row } = buildTreeRow(p, p, ".md");
     row.title = `${p} · 已删除（git）`;
     row.addEventListener("click", () => toast("该文件已被删除（git 状态）"));
     bindTreeRowMenu(row);
@@ -786,7 +828,7 @@ async function openDoc(relPath, opts = {}) {
   clearHighlights();
   state.lastSelection = null;
 
-  $("#docPath").textContent = relPath;
+  setDocPath(relPath);
   $("#docMeta").textContent = "";
   markActiveTreeRow(relPath);
   hidePopup();
@@ -826,6 +868,13 @@ function markActiveTreeRow(path) {
   if (row) row.classList.add("active");
 }
 
+// header path as a breadcrumb: dim folder part + bold file name
+function setDocPath(relPath) {
+  const i = relPath.lastIndexOf("/");
+  $("#crumbDir").textContent = i >= 0 ? relPath.slice(0, i + 1) : "";
+  $("#crumbName").textContent = relPath ? relPath.slice(i + 1) : "打开左侧文件开始共读";
+}
+
 // ------------------------------------------------------------ doc tabs -------
 
 function renderTabs() {
@@ -839,11 +888,14 @@ function renderTabs() {
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(active));
     tab.tabIndex = active ? 0 : -1;
-    tab.append(el("span", "doc-tab-name", tabLabel(t.path)));
-    const close = el("button", "doc-tab-close", "✕");
+    const tabIcon = el("span", "doc-tab-icon");
+    tabIcon.append(fileIcon({ path: t.path }));
+    tab.append(tabIcon, el("span", "doc-tab-name", tabLabel(t.path)));
+    const close = el("button", "doc-tab-close");
     close.type = "button";
     close.title = "关闭";
     close.setAttribute("aria-label", "关闭 " + tabLabel(t.path));
+    close.append(icon("close", 12));
     close.addEventListener("click", (e) => {
       e.stopPropagation();
       closeTabs([t.path]);
@@ -872,7 +924,7 @@ function clearDoc() {
   hideAsk();
   hideTabMenu();
   $("#docView").innerHTML = "";
-  $("#docPath").textContent = "打开左侧文件开始共读";
+  setDocPath("");
   $("#docMeta").textContent = "";
   markActiveTreeRow(null);
   resetToc();
@@ -977,8 +1029,11 @@ function renderBinaryDoc(relPath, res) {
   const view = $("#docView");
   view.innerHTML = "";
   const box = el("div", "binary-doc");
+  const ic = el("div", "binary-icon");
+  ic.append(icon("box", 26));
   box.append(
-    el("div", "", "🧱 暂不预览此格式"),
+    ic,
+    el("div", "", "暂不预览此格式"),
     el("div", "doc-caption", `${relPath} · ${res.mime || "unknown"} · ${fmtSize(res.size || 0)}`),
   );
   view.append(box);
@@ -1004,6 +1059,7 @@ function renderDoc(text, opts = {}) {
   collectHeadings(article);
   renderToc();
   wrapTables(article);
+  decorateCode(article);
   interceptLinks(article);
   renderMath(article);
   processMermaid(article);
@@ -1085,16 +1141,18 @@ function renderToc() {
   }
   const minLevel = Math.min(...items.map((h) => h.level));
   items.forEach((h, i) => {
-    const b = el("button", "toc-item", h.text || "(无标题)");
+    const b = el("button", "toc-item toc-h" + h.level, h.text || "(无标题)");
     b.type = "button";
     b.title = h.text;
-    b.style.paddingLeft = `${8 + (h.level - minLevel) * 14}px`;
+    // depth is a CSS variable so the indent and the hover/active box stay in sync
+    b.style.setProperty("--lvl", String(Math.max(0, h.level - minLevel)));
     b.dataset.idx = String(i);
     b.addEventListener("click", () => {
       scrollToEl(h.el);
       h.el.classList.add("lc-flash");
       setTimeout(() => h.el.classList.remove("lc-flash"), 2500);
       setActiveToc(i);
+      revealTocItem(i);
     });
     list.append(b);
   });
@@ -1107,6 +1165,20 @@ function setActiveToc(idx) {
   state.tocActive = idx;
   $("#tocList").querySelectorAll(".toc-item")
     .forEach((n) => n.classList.toggle("active", n.dataset.idx === String(idx)));
+  revealTocItem(idx);
+}
+
+// keep the active entry visible inside the outline; scrolls the outline itself
+// only, never the page
+function revealTocItem(idx) {
+  const list = $("#tocList");
+  if ($("#tocPanel").hidden || !list.clientHeight || idx < 0) return;
+  const item = list.querySelector(`.toc-item[data-idx="${idx}"]`);
+  if (!item) return;
+  const lr = list.getBoundingClientRect();
+  const ir = item.getBoundingClientRect();
+  if (ir.top < lr.top + 8) list.scrollTop -= lr.top + 8 - ir.top;
+  else if (ir.bottom > lr.bottom - 8) list.scrollTop += ir.bottom - (lr.bottom - 8);
 }
 
 function updateTocActive() {
@@ -1185,12 +1257,58 @@ function renderMath(root) {
   }
 }
 
-function wrapTables(article) {  for (const t of article.querySelectorAll("table")) {
+function wrapTables(article) {
+  for (const t of article.querySelectorAll("table")) {
     if (t.parentElement?.classList.contains("table-wrap")) continue;
     const w = el("div", "table-wrap");
     t.replaceWith(w);
     w.append(t);
   }
+}
+
+// Give every fenced code block a header with its language and a copy button.
+// Mermaid sources are skipped: they get replaced by figures right afterwards.
+const LANG_RE = /language-([\w+#.-]+)/;
+function decorateCode(root) {
+  for (const pre of root.querySelectorAll("pre")) {
+    const code = pre.querySelector("code");
+    if ((code && code.classList.contains("language-mermaid")) || pre.closest(".code-block")) continue;
+    const lang = (code && code.className.match(LANG_RE) || [])[1];
+    const box = el("div", "code-block");
+    const head = el("div", "code-head");
+    head.append(el("span", "code-lang", (lang || "text").toUpperCase()));
+    const copy = el("button", "code-copy");
+    copy.type = "button";
+    copy.title = "复制";
+    copy.setAttribute("aria-label", "复制代码");
+    copy.append(icon("copy", 13), el("span", "code-copy-text", "复制"));
+    copy.addEventListener("click", () => copyText((code || pre).textContent || "", copy));
+    head.append(copy);
+    pre.replaceWith(box);
+    box.append(head, pre);
+  }
+}
+
+async function copyText(text, btn) {
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch { /* fall back below */ }
+  if (!ok) {
+    // sandboxed webviews often withhold the async clipboard API
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;left:-9999px;opacity:0";
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand("copy"); } catch { ok = false; }
+    ta.remove();
+  }
+  btn.replaceChildren(icon(ok ? "check" : "close", 13), el("span", "code-copy-text", ok ? "已复制" : "复制失败"));
+  btn.classList.toggle("done", ok);
+  setTimeout(() => {
+    btn.replaceChildren(icon("copy", 13), el("span", "code-copy-text", "复制"));
+    btn.classList.remove("done");
+  }, 1600);
 }
 
 function interceptLinks(article) {
@@ -1240,10 +1358,11 @@ async function processMermaid(article) {
     div.id = "mmd" + ++state.mermaidId;
     div.textContent = src;
     holder.append(div);
-    const zoom = el("button", "mermaid-zoom", "⤢");
+    const zoom = el("button", "mermaid-zoom");
     zoom.type = "button";
     zoom.title = "放大查看";
     zoom.setAttribute("aria-label", "放大查看");
+    zoom.append(icon("zoom"));
     zoom.addEventListener("click", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -1506,6 +1625,7 @@ function renderAskAnswer(mdText) {
     FORBID_TAGS: ["style", "script", "iframe", "img"],
   });
   renderMath($("#askA"));
+  decorateCode($("#askA"));
 }
 function hideAsk() {
   $("#askPanel").classList.remove("show");
@@ -1730,7 +1850,7 @@ function switchSideTab(name) {
     $(btnSel).setAttribute("aria-selected", String(on));
     $(panelSel).hidden = !on;
   }
-  if (name === "toc") updateTocActive();
+  if (name === "toc") { updateTocActive(); revealTocItem(state.tocActive); }
   if (name === "files" && state.treeScroll != null) {
     // the tree was refreshed while hidden: put its scroll position back first,
     // so the refresh below snapshots the right value
@@ -1755,11 +1875,20 @@ function clampSidebarWidth(w) {
   const max = Math.max(SIDEBAR_MIN, Math.min(560, window.innerWidth - 260));
   return Math.round(Math.min(max, Math.max(SIDEBAR_MIN, w)));
 }
+// The width the user chose is kept apart from the width actually applied: a
+// narrow viewport clamps the applied width, and it must bounce back when the
+// viewport widens again instead of staying stuck at the minimum.
+let sidebarWant = SIDEBAR_DEFAULT;
 function setSidebarWidth(w, persist) {
+  if (!(w > 0)) w = SIDEBAR_DEFAULT;
+  sidebarWant = w;
   const px = clampSidebarWidth(w);
   $("#sidebar").style.width = px + "px";
-  if (persist) localStorage.setItem("lesson-copilot:sidebarWidth", String(px));
+  if (persist) localStorage.setItem("lesson-copilot:sidebarWidth", String(w));
   return px;
+}
+function nudgeSidebarWidth(delta) {
+  setSidebarWidth(clampSidebarWidth(sidebarWant + delta), true);
 }
 setSidebarWidth(Number(localStorage.getItem("lesson-copilot:sidebarWidth")) || SIDEBAR_DEFAULT);
 
@@ -1788,20 +1917,26 @@ function endSidebarDrag() {
   window.removeEventListener("pointermove", onSidebarDrag);
   window.removeEventListener("pointerup", endSidebarDrag);
   window.removeEventListener("pointercancel", endSidebarDrag);
-  setSidebarWidth($("#sidebar").getBoundingClientRect().width, true);
+  // persist what is actually on screen, so a later wider viewport does not jump
+  setSidebarWidth(clampSidebarWidth(sidebarWant), true);
 }
 splitter.addEventListener("dblclick", () => setSidebarWidth(SIDEBAR_DEFAULT, true));
 splitter.addEventListener("keydown", (e) => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
   e.preventDefault();
-  const delta = e.key === "ArrowLeft" ? -16 : 16;
-  setSidebarWidth($("#sidebar").getBoundingClientRect().width + delta, true);
+  nudgeSidebarWidth(e.key === "ArrowLeft" ? -16 : 16);
 });
 window.addEventListener("resize", () => {
   if (document.body.classList.contains("sidebar-collapsed")) return;
-  setSidebarWidth($("#sidebar").getBoundingClientRect().width);
+  $("#sidebar").style.width = clampSidebarWidth(sidebarWant) + "px";
 });
 $("#filterInput").addEventListener("input", (e) => onFilterInput(e.target.value));
+$("#filterClear").addEventListener("click", () => {
+  const inp = $("#filterInput");
+  inp.value = "";
+  onFilterInput("");
+  inp.focus();
+});
 $("#askClose").addEventListener("click", hideAsk);
 $("#sidebarToggle").addEventListener("click", () => document.body.classList.toggle("sidebar-collapsed"));
 
